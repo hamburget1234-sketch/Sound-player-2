@@ -55,8 +55,7 @@
       cursor: pointer;
     }
     #playBtn:focus-visible { outline: 3px solid var(--fg); outline-offset: 3px; }
-    #playBtn:disabled { opacity: 0.35; cursor: not-allowed; }
-    #playBtn.playing { background: var(--stop); }
+        #playBtn.playing { background: var(--stop); }
     #status { color: var(--muted); font-size: 0.95rem; text-align: center; max-width: 90%; word-break: break-word; }
   </style>
 </head>
@@ -65,10 +64,10 @@
 
   <label class="pick">
     Audiodatei auswählen
-    <input type="file" id="fileInput" accept="audio/*">
+    <input type="file" id="fileInput">
   </label>
 
-  <button id="playBtn" disabled aria-label="Abspielen">▶</button>
+  <button id="playBtn" aria-label="Abspielen">▶</button>
 
   <div id="status">Bitte eine Audiodatei auswählen.</div>
 
@@ -80,44 +79,113 @@
     const player = document.getElementById('player');
     const status = document.getElementById('status');
 
-    let currentUrl = null;
+    const MIME = {
+      mp3: 'audio/mpeg', m4a: 'audio/mp4', mp4: 'audio/mp4', aac: 'audio/aac',
+      wav: 'audio/wav', ogg: 'audio/ogg', flac: 'audio/flac', caf: 'audio/x-caf'
+    };
 
-    fileInput.addEventListener('change', () => {
+    let currentFile = null;
+    let currentUrl = null;
+    let mode = 'element';      // 'element' oder 'webaudio'
+    let ctx = null;            // AudioContext (Fallback)
+    let buffer = null;
+    let source = null;
+    let waPlaying = false;
+
+    function setUi(playing, text) {
+      playBtn.textContent = playing ? '⏸' : '▶';
+      playBtn.classList.toggle('playing', playing);
+      playBtn.setAttribute('aria-label', playing ? 'Pausieren' : 'Abspielen');
+      if (text) status.textContent = text;
+    }
+
+    function loadFile() {
       const file = fileInput.files[0];
       if (!file) return;
+      stopWebAudio();
+      player.pause();
+      currentFile = file;
+      buffer = null;
+      mode = 'element';
+
+      const ext = file.name.split('.').pop().toLowerCase();
+      const type = MIME[ext] || file.type || 'audio/mpeg';
+      const blob = new Blob([file], { type });
 
       if (currentUrl) URL.revokeObjectURL(currentUrl);
-      currentUrl = URL.createObjectURL(file);
-
+      currentUrl = URL.createObjectURL(blob);
       player.src = currentUrl;
       player.loop = true;
-      playBtn.disabled = false;
-      playBtn.textContent = '▶';
-      playBtn.classList.remove('playing');
-      status.textContent = 'Geladen: ' + file.name;
-    });
+      player.load();
+      setUi(false, 'Geladen: ' + file.name + ' – jetzt auf Play tippen.');
+    }
+    fileInput.addEventListener('change', loadFile);
+    fileInput.addEventListener('input', loadFile);
+
+    function stopWebAudio() {
+      if (source) { try { source.stop(); } catch (e) {} source.disconnect(); source = null; }
+      waPlaying = false;
+    }
+
+    function startWebAudio() {
+      stopWebAudio();
+      source = ctx.createBufferSource();
+      source.buffer = buffer;
+      source.loop = true;
+      source.connect(ctx.destination);
+      source.start(0);
+      waPlaying = true;
+      setUi(true, 'Läuft in Endlosschleife …');
+    }
+
+    async function fallbackWebAudio() {
+      mode = 'webaudio';
+      status.textContent = 'Lade Datei im Kompatibilitätsmodus …';
+      try {
+        if (!buffer) {
+          const data = await currentFile.arrayBuffer();
+          buffer = await new Promise((resolve, reject) => {
+            ctx.decodeAudioData(data, resolve, reject);
+          });
+        }
+        await ctx.resume();
+        startWebAudio();
+      } catch (err) {
+        mode = 'element';
+        setUi(false, 'Datei kann nicht gelesen werden. Mögliche Ursachen: geschützte Datei (DRM), nicht vollständig aus iCloud geladen oder unbekanntes Format. Probiere eine andere mp3 oder m4a.');
+      }
+    }
 
     playBtn.addEventListener('click', () => {
+      if (!currentFile) {
+        status.textContent = 'Erst oben eine Audiodatei auswählen.';
+        return;
+      }
+      // AudioContext direkt im Tippen anlegen, damit iOS ihn freigibt
+      if (!ctx) {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (AC) ctx = new AC();
+      }
+      if (ctx && ctx.state === 'suspended') ctx.resume();
+
+      if (mode === 'webaudio') {
+        if (waPlaying) { stopWebAudio(); setUi(false, 'Pausiert.'); }
+        else { startWebAudio(); }
+        return;
+      }
+
       if (player.paused) {
-        player.play();
+        player.play().catch(() => fallbackWebAudio());
       } else {
         player.pause();
       }
     });
 
-    player.addEventListener('play', () => {
-      playBtn.textContent = '⏸';
-      playBtn.classList.add('playing');
-      playBtn.setAttribute('aria-label', 'Pausieren');
-      status.textContent = 'Läuft in Endlosschleife …';
+    player.addEventListener('error', () => {
+      if (currentFile && mode === 'element' && ctx) fallbackWebAudio();
     });
-
-    player.addEventListener('pause', () => {
-      playBtn.textContent = '▶';
-      playBtn.classList.remove('playing');
-      playBtn.setAttribute('aria-label', 'Abspielen');
-      status.textContent = 'Pausiert.';
-    });
+    player.addEventListener('play', () => setUi(true, 'Läuft in Endlosschleife …'));
+    player.addEventListener('pause', () => { if (mode === 'element') setUi(false, 'Pausiert.'); });
   </script>
 </body>
 </html>
